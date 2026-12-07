@@ -1,0 +1,79 @@
+name: pdf
+
+# Builds the PDF on every PR. Attaches it to every published release.
+on:
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+# Plain `run` steps use `bash -e`, which hides a failure before a pipe. `shell: bash` adds pipefail.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: pdf-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          # A release build must not read a cache that a PR run could have written.
+          package-manager-cache: false
+      - name: Install LaTeX
+        # The template runs xelatex. lmodern is only a recommended package, so it has to be named here.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            latexmk lmodern texlive-latex-extra texlive-fonts-recommended texlive-xetex
+      - name: Draw the Mermaid diagrams as images
+        # The PDF template can't draw Mermaid, so mermaid-cli swaps each diagram for a PNG in this CI copy.
+        # It uses the runner's Chrome. Ubuntu 24.04 blocks Chrome's sandbox, so it runs without one.
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: |
+          echo '{"executablePath": "/usr/bin/google-chrome", "args": ["--no-sandbox"]}' > "$RUNNER_TEMP/puppeteer.json"
+          for page in src/*.md; do
+            npx --yes @mermaid-js/mermaid-cli@12.2.0 -q -p "$RUNNER_TEMP/puppeteer.json" -e png -s 2 -b white \
+              -i "$page" -o "$page.tmp.md"
+            mv "$page.tmp.md" "$page"
+          done
+      - name: Build the PDF
+        # MyST 1.15 exits 0 even when it reports errors or makes no PDF, so check for both.
+        run: |
+          npx --yes mystmd@1.15.0 build --pdf --strict 2>&1 | tee build.log
+          if grep -E '⛔|⚠' build.log; then exit 1; fi
+          test -s exports/ai_platform_lab_handbook.pdf
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: handbook-pdf
+          path: exports/ai_platform_lab_handbook.pdf
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: handbook-pdf
+      - name: Attach the PDF to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" ai_platform_lab_handbook.pdf --clobber --repo "$GITHUB_REPOSITORY"
