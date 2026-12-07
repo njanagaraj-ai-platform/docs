@@ -1,0 +1,11 @@
+# Build with `npx mystmd@1.15.0 build --html`, or preview with `npx mystmd@1.15.0 start`.
+version: 1
+project:
+  title: AI Platform Lab handbook
+  github: https://github.com/njanagaraj-ai-platform/handbook
+  license: MIT
+  toc:
+    - file: src/index.md
+    - file: src/architecture.md
+site:
+  template: book-theme
