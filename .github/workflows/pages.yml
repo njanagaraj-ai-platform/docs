@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# One run at a time per branch or PR. On main, a newer push waits for the older run, so old pages never replace
+# new ones. On a PR, a newer push cancels the older build.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -24,7 +30,11 @@ jobs:
         env:
           # The site is served from https://njanagaraj-ai-platform.github.io/handbook/
           BASE_URL: /handbook
-        run: npx --yes mystmd@1.15.0 build --html --strict
+        # MyST 1.15 exits 0 even when it reports errors, also with --strict. --strict only adds a summary.
+        # Fail on its error and warning markers instead.
+        run: |
+          npx --yes mystmd@1.15.0 build --html --strict 2>&1 | tee build.log
+          if grep -E '⛔|⚠' build.log; then exit 1; fi
       - if: github.event_name == 'push'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
         with:
@@ -38,9 +48,6 @@ jobs:
     permissions:
       pages: write
       id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
