@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Plain `run` steps use `bash -e`, which hides a failure before a pipe. `shell: bash` adds pipefail.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: pdf-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -27,9 +32,11 @@ jobs:
           # A release build must not read a cache that a PR run could have written.
           package-manager-cache: false
       - name: Install LaTeX
+        # The template runs xelatex. lmodern is only a recommended package, so it has to be named here.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends latexmk texlive-latex-extra texlive-fonts-recommended
+          sudo apt-get install -y --no-install-recommends \
+            latexmk lmodern texlive-latex-extra texlive-fonts-recommended texlive-xetex
       - name: Draw the Mermaid diagrams as images
         # The PDF template can't draw Mermaid, so mermaid-cli swaps each diagram for a PNG in this CI copy.
         # It uses the runner's Chrome. Ubuntu 24.04 blocks Chrome's sandbox, so it runs without one.
@@ -43,10 +50,11 @@ jobs:
             mv "$page.tmp.md" "$page"
           done
       - name: Build the PDF
-        # MyST 1.15 exits 0 even when it reports errors, so fail on its error and warning markers.
+        # MyST 1.15 exits 0 even when it reports errors or makes no PDF, so check for both.
         run: |
           npx --yes mystmd@1.15.0 build --pdf --strict 2>&1 | tee build.log
           if grep -E '⛔|⚠' build.log; then exit 1; fi
+          test -s exports/ai_platform_lab_handbook.pdf
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: handbook-pdf
