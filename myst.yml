@@ -1,11 +1,20 @@
-# Build with `npx mystmd@1.15.0 build --html`, or preview with `npx mystmd@1.15.0 start`.
+# Preview with `npx mystmd@1.15.0 start`. The README says how to build the PDF.
 version: 1
 project:
   title: AI Platform Lab handbook
+  authors:
+    - name: AI Platform Lab
   github: https://github.com/njanagaraj-ai-platform/handbook
   license: MIT
+  exports:
+    - format: pdf
+      # Pinned to a commit, because the template has no releases.
+      template: https://github.com/myst-templates/plain_latex_book/archive/2939222ccb79b64fb8ee32da9d2b88bca92b3ea1.zip
+      output: exports/ai_platform_lab_handbook.pdf
   toc:
-    - file: src/index.md
+    - file: src/frontmatter.md
+    - file: src/what-it-is.md
     - file: src/architecture.md
 site:
-  template: book-theme
+  # Pinned, so a new theme release can't change the site. It must be a theme that mystmd 1.15.0 can run.
+  template: https://github.com/jupyter-book/myst-theme/releases/download/myst-to-react%402.1.1/book-theme.zip
