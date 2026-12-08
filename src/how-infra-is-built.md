@@ -15,6 +15,10 @@ The last section lists the gaps we know about.
 - `portForwards` sends port 8443 in the VM to 127.0.0.1:8443 on the Mac, and a catch-all rule ignores every other
   port. nginx is the only way in. macOS lets only root use ports below 1024 on 127.0.0.1, so the lab uses 8443 instead
   of 443. See [Port forwarding](https://lima-vm.io/docs/config/port/).
+- The catch-all rule sets `guestIPMustBeZero: false`. Since Lima 2.0, a rule for guest address 0.0.0.0 otherwise
+  matches only ports bound to 0.0.0.0, and Lima would still forward a port bound to 127.0.0.1 in the VM.
+- Lima copies the file when it creates the VM. To change a VM that already exists, stop it, make the same change with
+  `limactl edit platform`, then start it.
 
 ## Ansible
 
@@ -179,9 +183,6 @@ blocks a push that contains a known type of secret.
 
 ## Known gaps
 
-- Lima's catch-all ignore rule misses ports bound to 127.0.0.1 inside the VM. Since Lima 2.0 the rule also needs
-  `guestIPMustBeZero: false`, or Lima still forwards such a port to the Mac. Nothing listens there today, so only port
-  8443 is forwarded.
 - On a VM that already had Ubuntu's `docker.io`, removing it left `docker.socket` marked as running with no socket
   file, and Docker failed to start. `systemctl restart docker.socket` fixed it once. A fresh VM or server never has
   `docker.io`, so the role doesn't handle it.
