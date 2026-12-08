@@ -17,6 +17,19 @@ Preview your change at http://localhost:3000, then open a pull request. The prev
 npx mystmd@1.15.0 start
 ```
 
+You need pre-commit. Install the git hooks once after cloning:
+
+```bash
+pre-commit install
+```
+
+## Checks
+
+CI runs pre-commit on every push and PR. It runs whitespace and YAML checks, yamllint, and two security scanners:
+gitleaks looks for secrets, and zizmor checks the workflows and Dependabot config. CI also runs gitleaks over the whole
+git history, and builds the site and the PDF. Actions are pinned by commit SHA. The workflow token can only read,
+except in the jobs that publish the site and the PDF. Dependabot keeps the actions up to date.
+
 ## Publish a new PDF
 
 Create a release. CI attaches the PDF to it.
