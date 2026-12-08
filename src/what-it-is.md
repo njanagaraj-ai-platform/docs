@@ -24,4 +24,5 @@ The platform uses only public data. The model learns from
 
 ## Status
 
-The design is in [Architecture](architecture.md). The parts are being built one at a time.
+The design is in [Architecture](architecture.md), and [How the infra repo is built](how-infra-is-built.md) explains
+each file. The parts are being built one at a time.

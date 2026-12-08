@@ -88,3 +88,8 @@ plain manifests.
 - **nginx as the only entry point.** One place handles HTTPS. No other service is reachable from outside the VM.
 - **Tokens for machines.** API clients use the Keycloak client-credentials flow. Each client gets its own ID and secret,
   and the model service checks every token.
+- **Secrets in Ansible Vault.** Passwords sit in git, encrypted. The vault password stays in the Mac's Keychain, and
+  the same playbook reads the secrets locally and on a server.
+
+[How the infra repo is built](how-infra-is-built.md) goes through each file, why it is built that way, and the
+official docs it follows.
