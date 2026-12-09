@@ -79,8 +79,20 @@ container on the `platform` Docker network. The role is in `roles/nginx/`: the C
   [`docker_compose_v2_run`](https://docs.ansible.com/projects/ansible/latest/collections/community/docker/docker_compose_v2_run_module.html).
 - The role deletes any config in `conf.d` that it no longer has. `copy` never deletes files, and nginx loads every
   file in `conf.d`.
-- The TLS session cache lets returning clients skip the full handshake. See
+- `conf.d/http.conf` holds the settings every server shares: the certificate, the TLS session cache, Docker's DNS
+  server and the forwarded headers. Each service then has a short file with its name and paths, such as `auth.conf`
+  for Keycloak. The TLS session cache lets returning clients skip the full handshake. See
   [Configuring HTTPS servers](https://nginx.org/en/docs/http/configuring_https_servers.html).
+- The test page's server is the `default_server`. A request for a name no server has lands there, not on Keycloak.
+  Keycloak's reverse proxy guide warns against making Keycloak the default when services share one certificate.
+- `proxy_pass` uses a variable, so nginx looks the service's container up on each request, through Docker's DNS server
+  at 127.0.0.11. nginx then starts and passes its config check while a service is down, and answers 502 for that
+  service only. With a plain name, nginx would refuse to start. See
+  [`proxy_pass`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass) and
+  [`resolver`](https://nginx.org/en/docs/http/ngx_http_core_module.html#resolver).
+- nginx overwrites the `X-Forwarded-*` headers instead of appending to them, and drops other headers that name a
+  client, such as `X-Real-IP`. A client can't forge them. Keycloak's
+  [reverse proxy guide](https://www.keycloak.org/server/reverseproxy) lists these headers.
 - A health check runs in the container, and the playbook waits for it, so a run fails if nginx doesn't answer. See
   [`healthcheck`](https://docs.docker.com/reference/compose-file/workload-spec/#healthcheck) and
   [`docker_compose_v2`](https://docs.ansible.com/projects/ansible/latest/collections/community/docker/docker_compose_v2_module.html).
@@ -90,7 +102,7 @@ container on the `platform` network, so nginx does too, and reaches the other se
 
 ## Postgres
 
-Postgres holds Keycloak's data. The role is in `roles/postgres/`, and it follows the
+Postgres holds Keycloak's data, and later MLflow's. The role is in `roles/postgres/`, and it follows the
 [Postgres image docs](https://hub.docker.com/_/postgres).
 
 - The image is `postgres:18.7-alpine`, pinned by digest.
@@ -109,6 +121,48 @@ Postgres holds Keycloak's data. The role is in `roles/postgres/`, and it follows
   image creates the database, a temporary server listens only on the socket, so a socket check could pass too early.
 - Postgres reads the password only on the first start, when it creates the database. To change it later, use
   [`ALTER ROLE`](https://www.postgresql.org/docs/18/sql-alterrole.html) as well as the vault.
+- Each service gets its own login role and a database that role owns, so it can't reach another service's data.
+  `postgres_databases` in `vars.yml` lists them. The image creates only the superuser, so the role runs `psql` in the
+  container with
+  [`docker_compose_v2_exec`](https://docs.ansible.com/projects/ansible/latest/collections/community/docker/docker_compose_v2_exec_module.html).
+  The SQL goes in on stdin, so the password doesn't show in a process list. It checks before it creates, so a second
+  run changes nothing.
+
+## Keycloak
+
+Keycloak signs people and programs in. It runs at `https://auth.localhost:8443`, behind nginx, and keeps its data in
+Postgres. The role is in `roles/keycloak/`. It follows Keycloak's guides on
+[containers](https://www.keycloak.org/server/containers),
+[reverse proxies](https://www.keycloak.org/server/reverseproxy) and [the hostname](https://www.keycloak.org/server/hostname).
+
+- Keycloak runs in production mode, with `start`. The container guide says `start-dev` has insecure defaults.
+- The role builds its own image from `quay.io/keycloak/keycloak:26.8.2`, pinned by digest. The Dockerfile runs
+  `kc.sh build` with the build-time options: Postgres as the database, and health checks on. The container then runs
+  `start --optimized`, which skips that build. This is what the container guide recommends. Without it, Keycloak
+  would rebuild itself at every start, which is slower and needs a writable filesystem.
+- Compose builds the image on every run, with `build: always`. Docker's cache makes that quick, and the task reports
+  a change only when the image changes.
+- It runs as the image's `keycloak` user, uid 1000 in group root. Its filesystem is read-only, with a `tmpfs` for
+  `/tmp` and one for `/opt/keycloak/data`, where Keycloak writes transaction logs and temporary files. Without the
+  second one, each start waited 30 seconds longer. It has no Linux capabilities and `no-new-privileges`.
+- Memory is capped at 1 GiB. The JVM's heap grows to 70% of the container's memory, so the container guide says to
+  always set a limit.
+- `KC_HOSTNAME` is the full URL, `https://auth.localhost:8443`. Keycloak builds every link and token issuer from it,
+  never from a request's headers, so a forged `Host` header can't change them.
+- nginx ends TLS and sends plain HTTP to Keycloak's port 8080, over the `platform` network. The reverse proxy guide
+  calls this edge termination. `KC_PROXY_HEADERS=xforwarded` lets Keycloak read nginx's `X-Forwarded-*` headers, to
+  learn the client's address and that the request came over HTTPS.
+- nginx passes only the paths the guide says to expose: `/realms/`, `/resources/` and `/.well-known/`. It also passes
+  `/admin/`, the admin console, and doesn't block `/realms/master/`, where admins sign in. The guide says to keep both
+  internal. Locally they are, because nginx listens only on the Mac. `/health` and `/metrics` stay on Keycloak's
+  management port, 9000, which nginx never reaches.
+- The database and admin passwords reach Keycloak in a config file, mounted as a Compose secret at
+  `/run/secrets/keycloak.conf`. Keycloak reads options from this file as well as from the environment, so the
+  passwords stay out of `docker inspect`. See [configuring Keycloak](https://www.keycloak.org/server/configuration).
+  The file is `root:root 0440` on the host, so only root there can read it.
+- The health check asks for `/health/ready` on port 9000. The image has no curl, so the check uses bash's `/dev/tcp`,
+  as the [health guide](https://www.keycloak.org/observability/health) shows.
+- Keycloak creates the `admin` user on its first start, from the bootstrap admin options. Later starts leave it alone.
 
 ## Secrets
 
@@ -118,12 +172,14 @@ flowchart LR
   script["vault-pass-client.sh"]
   vault[("vault.yml<br/>encrypted, in git")]
   ansible["ansible-playbook"]
-  file["Secret file on the VM<br/>root and group 70 only"]
+  file["Secret files on the VM<br/>root and the container's group only"]
   postgres["Postgres container<br/>/run/secrets/postgres_password"]
+  keycloak["Keycloak container<br/>/run/secrets/keycloak.conf"]
   keychain --> script --> ansible
   vault --> ansible
-  ansible -->|"writes it, with no_log"| file
+  ansible -->|"writes them, with no_log"| file
   file -->|"Compose secret"| postgres
+  file -->|"Compose secret"| keycloak
 ```
 
 - Secrets live in `inventory/group_vars/local/vault.yml`, encrypted with
@@ -189,4 +245,12 @@ blocks a push that contains a known type of secret.
 - When the nginx config check fails, the broken file stays on the VM until you fix it. nginx keeps serving the last good
   config, but it would fail to start if the VM rebooted first. Checking a staged copy before it replaces the live one
   would close this.
-- Changing the Postgres password in the vault doesn't change the database's password. That needs `ALTER ROLE` as well.
+- Changing a password in the vault doesn't change it where it is already set. Postgres's superuser and each
+  service's role need `ALTER ROLE` as well, and Keycloak's `admin` needs a change in Keycloak.
+- nginx sends plain HTTP to Keycloak. Keycloak's reverse proxy guide prefers re-encrypt, where nginx opens a second
+  TLS connection to Keycloak, which needs a second certificate. Here the hop never leaves the VM, and Keycloak
+  publishes no port. Revisit this for the cloud server.
+- Any container on the `platform` network can reach Keycloak directly and set its own `X-Forwarded-*` headers. The
+  reverse proxy guide suggests letting Keycloak accept connections only from the proxy.
+- `admin` is Keycloak's temporary bootstrap admin. Keycloak suggests making a permanent admin and deleting the
+  temporary one. The realm file planned next can do that.
