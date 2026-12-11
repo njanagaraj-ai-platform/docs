@@ -22,6 +22,8 @@ concurrency:
 
 jobs:
   build:
+    # The check's name. The ruleset requires it, and pdf.yml has a build job too.
+    name: site
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
