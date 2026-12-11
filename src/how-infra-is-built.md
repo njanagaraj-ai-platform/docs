@@ -12,6 +12,11 @@ The last section lists the gaps we know about.
 - `mounts: []` shares no Mac folders with the VM. mkcert's root key sits in your home folder on the Mac, and the VM
   can't see it. See [Filesystem mounts](https://lima-vm.io/docs/config/mount/).
 - `containerd` is off. The playbook installs Docker, as it would on a server.
+- A `provision` script adds the VM's own name to `/etc/hosts` at every boot, as Debian's installer does. sudo looks up
+  that name, and without the line the lookup went to DNS, which could hang for over 10 seconds and time out Ansible's
+  `become`. The script deletes any old line first, so it is safe to run again, as
+  [Lima's default template](https://github.com/lima-vm/lima/blob/master/templates/default.yaml) asks of provisioning
+  scripts.
 - `portForwards` sends port 8443 in the VM to 127.0.0.1:8443 on the Mac, and a catch-all rule ignores every other
   port. nginx is the only way in. macOS lets only root use ports below 1024 on 127.0.0.1, so the lab uses 8443 instead
   of 443. See [Port forwarding](https://lima-vm.io/docs/config/port/).
@@ -28,7 +33,7 @@ Ansible runs on the Mac and sets up the VM over SSH. The VM needs only SSH and P
 |---|---|
 | `ansible.cfg` | Points Ansible at the inventory and at the vault password script |
 | `inventory/hosts.yml` | Lists the one host, `lima-platform`, in the group `local`. It uses the SSH settings Lima writes to `~/.lima/platform/ssh.config` |
-| `site.yml` | The playbook. It runs the `docker`, `nginx` and `postgres` roles, in that order |
+| `site.yml` | The playbook. It runs the `docker`, `nginx`, `postgres`, `keycloak` and `mlflow` roles, in that order. nginx's Compose project creates the `platform` network, and Postgres creates Keycloak's and MLflow's databases |
 | `requirements.yml` | Pins the `community.docker` collection, which the roles use to run Docker Compose |
 | `roles/` | One role per service. Each role holds its tasks, its defaults and the files it deploys |
 
@@ -80,9 +85,14 @@ container on the `platform` Docker network. The role is in `roles/nginx/`: the C
 - The role deletes any config in `conf.d` that it no longer has. `copy` never deletes files, and nginx loads every
   file in `conf.d`.
 - `conf.d/http.conf` holds the settings every server shares: the certificate, the TLS session cache, Docker's DNS
-  server and the forwarded headers. Each service then has a short file with its name and paths, such as `auth.conf`
-  for Keycloak. The TLS session cache lets returning clients skip the full handshake. See
+  server and the forwarded headers. Each service then has a short file with its name and paths: `auth.conf` for
+  Keycloak, `mlflow.conf` for MLflow and `api.conf` for the model service. The TLS session cache lets returning
+  clients skip the full handshake. See
   [Configuring HTTPS servers](https://nginx.org/en/docs/http/configuring_https_servers.html).
+- `api.conf` passes `api.localhost` to the model service at `model-service:8000`, which the
+  [model-service repo](https://github.com/njanagaraj-ai-platform/model-service) starts. It answers 404 for `/metrics`,
+  because only Prometheus reads the metrics, inside Docker. nginx matches the decoded path, so `/%6Detrics` gets the
+  404 too. See [`location`](https://nginx.org/en/docs/http/ngx_http_core_module.html#location).
 - The test page's server is the `default_server`. A request for a name no server has lands there, not on Keycloak.
   Keycloak's reverse proxy guide warns against making Keycloak the default when services share one certificate.
 - `proxy_pass` uses a variable, so nginx looks the service's container up on each request, through Docker's DNS server
@@ -102,8 +112,8 @@ container on the `platform` network, so nginx does too, and reaches the other se
 
 ## Postgres
 
-Postgres holds Keycloak's data, and later MLflow's. The role is in `roles/postgres/`, and it follows the
-[Postgres image docs](https://hub.docker.com/_/postgres).
+Postgres holds Keycloak's and MLflow's data, each in its own database. The role is in `roles/postgres/`, and it
+follows the [Postgres image docs](https://hub.docker.com/_/postgres).
 
 - The image is `postgres:18.7-alpine`, pinned by digest.
 - It runs as the image's `postgres` user, uid 70, from the start, instead of starting as root and switching. The image
@@ -160,9 +170,61 @@ Postgres. The role is in `roles/keycloak/`. It follows Keycloak's guides on
   `/run/secrets/keycloak.conf`. Keycloak reads options from this file as well as from the environment, so the
   passwords stay out of `docker inspect`. See [configuring Keycloak](https://www.keycloak.org/server/configuration).
   The file is `root:root 0440` on the host, so only root there can read it.
+- Keycloak starts with `--import-realm` and creates the `platform` realm from
+  `templates/platform-realm.json.j2`. Ansible fills in the client secret from the vault and writes the file to the
+  secrets folder, so the file in git holds no secret. Compose mounts it as a secret in `/opt/keycloak/data/import/`,
+  the folder `--import-realm` reads. See
+  [importing a realm during startup](https://www.keycloak.org/server/importExport#_importing_a_realm_during_startup).
+- The realm has one client, `model-api-client`. Programs get a token for the model API with it, using the client
+  credentials grant, so the client has a service account and every browser sign-in flow is off. An audience mapper
+  adds `model-api` to each token's audience, so the model API can check that a token was made for it. See
+  [service accounts](https://www.keycloak.org/docs/latest/server_admin/index.html#_service_accounts) and
+  [audience support](https://www.keycloak.org/docs/latest/server_admin/index.html#audience-support).
+- Keycloak skips the import when the realm already exists, so a change to the file doesn't reach a running realm.
+  The [infra README](https://github.com/njanagaraj-ai-platform/infra#working-on-it) says how to apply one.
 - The health check asks for `/health/ready` on port 9000. The image has no curl, so the check uses bash's `/dev/tcp`,
   as the [health guide](https://www.keycloak.org/observability/health) shows.
 - Keycloak creates the `admin` user on its first start, from the bootstrap admin options. Later starts leave it alone.
+
+## MLflow
+
+MLflow tracks the training runs and holds the models the API serves. It runs at `https://mlflow.localhost:8443`,
+behind nginx, and other containers reach it at `http://mlflow:5000` on the `platform` network. The role is in
+`roles/mlflow/`. It follows MLflow's guides on
+[the tracking server](https://mlflow.org/docs/latest/self-hosting/architecture/tracking-server/),
+[network security](https://mlflow.org/docs/latest/self-hosting/security/network/) and
+[the backend store](https://mlflow.org/docs/latest/self-hosting/architecture/backend-store/).
+
+- The role builds its own image from `ghcr.io/mlflow/mlflow:v3.18.1`, pinned by digest. MLflow's image has no
+  Postgres driver, so the Dockerfile installs `psycopg`, the driver SQLAlchemy uses for `postgresql://` addresses.
+  See [SQLAlchemy's psycopg dialect](https://docs.sqlalchemy.org/en/21/dialects/postgresql.html#module-sqlalchemy.dialects.postgresql.psycopg).
+  Compose builds it on every run, as for Keycloak.
+- MLflow's image runs as root. The Dockerfile switches to uid 10001, which no user on the host has, so no host user
+  can read MLflow's files. Its filesystem is read-only, with a `tmpfs` for `/tmp`, which is also its `HOME`. It has
+  no Linux capabilities and `no-new-privileges`.
+- Runs go in the `mlflow` database in Postgres. Model files go in the `mlflow_artifacts` Docker volume, at
+  `/mlartifacts`. With `--artifacts-destination`, clients send and fetch model files through MLflow, so they need
+  no access to the volume.
+- The Dockerfile creates `/mlartifacts` and gives it to uid 10001. A new volume takes the owner of the folder it
+  mounts over, so MLflow can write to it. See
+  [populate a volume using a container](https://docs.docker.com/engine/storage/volumes/#populate-a-volume-using-a-container).
+- The database password is in a [libpq password file](https://www.postgresql.org/docs/18/libpq-pgpass.html), mounted
+  as a Compose secret at `/run/secrets/pgpass`, which `PGPASSFILE` names. The database address in
+  `--backend-store-uri` has no password, so neither MLflow's command line nor `docker inspect` shows it. libpq
+  ignores the file unless only its owner can read it, so on the host it belongs to uid 10001, with mode `0400`.
+- `--allowed-hosts` lists the `Host` headers MLflow accepts: `mlflow.localhost` from nginx, and `mlflow:5000` from
+  other containers. `--cors-allowed-origins` names the site's own address, which the browser sends as the `Origin` of
+  the UI's requests. Without it, MLflow blocks every POST from the UI.
+- MLflow runs one web worker instead of 4, and its background jobs are off with `MLFLOW_SERVER_ENABLE_JOB_EXECUTION`.
+  One person uses it, and each worker holds a full copy of MLflow in memory. The background jobs run GenAI features
+  the platform doesn't use, and they took about 2 GiB. See
+  [MLflow's environment variables](https://mlflow.org/docs/latest/api_reference/python_api/mlflow.environment_variables.html#mlflow.environment_variables.MLFLOW_SERVER_ENABLE_JOB_EXECUTION).
+- `MLFLOW_DISABLE_TELEMETRY` stops MLflow sending usage data to its developers, which MLflow 3 does by default. See
+  [usage tracking](https://mlflow.org/docs/latest/community/usage-tracking/).
+- The image has no curl, so the health check asks for `/health` with Python. It uses `mlflow:5000`, one of the
+  allowed hosts.
+- A new MLflow version can change its database tables, and MLflow then won't start until you upgrade them. The
+  [infra README](https://github.com/njanagaraj-ai-platform/infra#working-on-it) has the command.
 
 ## Secrets
 
@@ -172,14 +234,16 @@ flowchart LR
   script["vault-pass-client.sh"]
   vault[("vault.yml<br/>encrypted, in git")]
   ansible["ansible-playbook"]
-  file["Secret files on the VM<br/>root and the container's group only"]
+  file["Secret files on the VM<br/>root and the container only"]
   postgres["Postgres container<br/>/run/secrets/postgres_password"]
-  keycloak["Keycloak container<br/>/run/secrets/keycloak.conf"]
+  keycloak["Keycloak container<br/>/run/secrets/keycloak.conf<br/>platform-realm.json"]
+  mlflow["MLflow container<br/>/run/secrets/pgpass"]
   keychain --> script --> ansible
   vault --> ansible
   ansible -->|"writes them, with no_log"| file
   file -->|"Compose secret"| postgres
   file -->|"Compose secret"| keycloak
+  file -->|"Compose secret"| mlflow
 ```
 
 - Secrets live in `inventory/group_vars/local/vault.yml`, encrypted with
@@ -192,12 +256,14 @@ flowchart LR
 - `ansible.cfg` sets `vault_password_file` to `vault-pass-client.sh`. Ansible runs the script on every command and
   uses what it prints as the vault password. The script reads it from the Keychain item `ai-platform-lab-vault`. See
   [vault password client scripts](https://docs.ansible.com/projects/ansible/latest/vault_guide/vault_managing_passwords.html#storing-passwords-in-third-party-tools-with-vault-password-client-scripts).
+- Each password is made with `openssl rand -hex 32`. Keycloak's config file reads a backslash as an escape, and a
+  libpq password file reads a backslash or a colon as special. Hex has neither, so no file needs escaping.
 - Tasks that handle a secret set `no_log`, so `-v` and `--diff` don't print it. See the
   [Ansible FAQ](https://docs.ansible.com/projects/ansible/latest/reference_appendices/faq.html).
 - CI has no Keychain, so it gives Ansible a dummy password. ansible-lint's syntax check doesn't decrypt the vault, so
   CI never needs the real one.
-- A fresh clone can't decrypt the vault file. Make your own: delete it, then run `ansible-vault create` on the same
-  path.
+- A fresh clone can't decrypt the vault file. Make your own: delete it, run `ansible-vault create` on the same path,
+  and set each `vault_` variable that `vars.yml` uses.
 
 The plan first kept secrets in a git-ignored `.env` file, with SOPS planned for the server. A `.env` file has to be
 copied to each machine by hand, and SOPS would be a second tool for the same job. A Vault file sits in git, encrypted,
@@ -219,20 +285,24 @@ request. Each hook is pinned to a commit SHA, and KICS to an image digest.
 | [zizmor](https://docs.zizmor.sh/) | Security problems in the workflows and the Dependabot config |
 | [KICS](https://docs.kics.io/latest/running-kics/) | Security problems in the Ansible and Compose files |
 
-KICS has two rules switched off, each with a comment that says why:
+KICS has three rules switched off, each with a comment that says why:
 
 - One wants `no_log` for every task in `ansible.cfg`, which would hide all output. Tasks that handle secrets set
   `no_log` themselves instead.
 - [Shared Volumes Between Containers](https://docs.kics.io/latest/queries/dockercompose-queries/8c978947-0ff6-485c-b0c2-0bfca6026466/)
-  flags the Postgres volume, although only one service uses it. KICS's line and block ignore comments have no effect
-  on Compose files, so the Postgres Compose file switches off that one rule. KICS still checks the rest of the file.
+  flags the Postgres and MLflow volumes, although only one service uses each. KICS's line and block ignore comments
+  have no effect on Compose files, so those two Compose files switch off that one rule. KICS still checks the rest of
+  each file.
+- [Healthcheck Instruction Missing](https://docs.kics.io/latest/queries/dockerfile-queries/b03a748a-542d-44f4-bb86-9199ab4fd2d5/)
+  wants a `HEALTHCHECK` in each Dockerfile. Keycloak's and MLflow's Dockerfiles switch it off, because their health
+  checks are in their Compose files.
 
 The CI workflow's token is read-only, and every action is pinned to a commit SHA, as GitHub's
 [secure use guide](https://docs.github.com/en/actions/reference/security/secure-use) and
 [GITHUB_TOKEN guide](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token) advise.
 
-Dependabot checks the actions and the Compose images every week. It waits 7 days before it proposes a new release, so a
-hijacked release is likely caught first. Security updates don't wait. See the
+Dependabot checks the actions, the Compose images and the Dockerfiles' base images every week. It waits 7 days before
+it proposes a new release, so a hijacked release is likely caught first. Security updates don't wait. See the
 [Dependabot options](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference).
 GitHub's [push protection](https://docs.github.com/en/code-security/concepts/secret-security/push-protection) also
 blocks a push that contains a known type of secret.
@@ -246,11 +316,17 @@ blocks a push that contains a known type of secret.
   config, but it would fail to start if the VM rebooted first. Checking a staged copy before it replaces the live one
   would close this.
 - Changing a password in the vault doesn't change it where it is already set. Postgres's superuser and each
-  service's role need `ALTER ROLE` as well, and Keycloak's `admin` needs a change in Keycloak.
+  service's role need `ALTER ROLE` as well, and Keycloak's `admin` needs a change in Keycloak. A new client secret
+  reaches Keycloak only when it imports the realm again.
 - nginx sends plain HTTP to Keycloak. Keycloak's reverse proxy guide prefers re-encrypt, where nginx opens a second
   TLS connection to Keycloak, which needs a second certificate. Here the hop never leaves the VM, and Keycloak
   publishes no port. Revisit this for the cloud server.
 - Any container on the `platform` network can reach Keycloak directly and set its own `X-Forwarded-*` headers. The
   reverse proxy guide suggests letting Keycloak accept connections only from the proxy.
+- The playbook can't change a realm that exists. A change to the realm file needs you to delete the realm by hand
+  and restart Keycloak.
 - `admin` is Keycloak's temporary bootstrap admin. Keycloak suggests making a permanent admin and deleting the
-  temporary one. The realm file planned next can do that.
+  temporary one. The admin lives in the `master` realm, and the realm file covers only `platform`, so nothing does
+  this yet.
+- MLflow has no sign-in. Locally, nginx lets only your Mac reach it, but any container on the `platform` network can
+  reach it directly. The cloud server will need Tailscale in front of it.
