@@ -15,7 +15,10 @@ project:
     - file: src/frontmatter.md
     - file: src/what-it-is.md
     - file: src/architecture.md
+    - file: src/user-guide.md
+    - file: src/data-protection.md
     - file: src/how-infra-is-built.md
+    - file: src/next-steps.md
 site:
   # Pinned, so a new theme release can't change the site. It must be a theme that mystmd 1.15.0 can run.
   template: https://github.com/jupyter-book/myst-theme/releases/download/myst-to-react%402.1.1/book-theme.zip

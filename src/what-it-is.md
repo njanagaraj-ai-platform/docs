@@ -14,7 +14,7 @@ Everything runs on one laptop for now. The same setup can move to a cloud server
 
 | Part | Repo | What it does |
 |---|---|---|
-| Shared services | `infra` | nginx, Keycloak, MLflow, Prometheus and Grafana, set up by Ansible in a Lima VM |
+| Shared services | `infra` | nginx, Keycloak, Postgres and MLflow, set up by Ansible in a Lima VM. Prometheus and Grafana come next |
 | Training | `training` | Trains a small PyTorch model on Fashion-MNIST and logs each run to MLflow |
 | Model service | `model-service` | Serves the latest model with FastAPI and accepts only Keycloak tokens |
 | Handbook | `handbook` | This handbook |
@@ -24,5 +24,11 @@ The platform uses only public data. The model learns from
 
 ## Status
 
-The design is in [Architecture](architecture.md), and [How the infra repo is built](how-infra-is-built.md) explains
-each file. The parts are being built one at a time.
+The first version works end to end. You can start the platform, train a model, and get predictions from the API with
+a Keycloak token. Prometheus, Grafana and a Kubernetes deployment come next.
+
+- [Architecture](architecture.md) shows how the parts fit together.
+- The [user guide](user-guide.md) walks through the whole platform once.
+- [Data protection](data-protection.md) says what the platform keeps, and for how long.
+- [How the infra repo is built](how-infra-is-built.md) explains each file in the infra repo.
+- [Next steps](next-steps.md) lists what comes next.

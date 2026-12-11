@@ -1,6 +1,8 @@
 # Architecture
 
-This page shows the platform at three levels: who uses it, what runs inside it, and where it runs.
+This page shows the platform at three levels: who uses it, what runs inside it, and where it runs. Then it follows
+one prediction from start to finish. Dashed boxes are parts planned before the interviews in January: Prometheus,
+Grafana and the kind cluster.
 
 ## Who uses it
 
@@ -18,42 +20,54 @@ flowchart LR
 ```
 
 A data scientist trains a model and registers it. An API client, such as another app, sends images and gets predictions
-back. An admin starts the platform and watches its dashboards.
+back. An admin starts the platform and watches it.
 
 ## What runs inside it
 
 ```mermaid
 flowchart TB
   user["You or an API client"]
-  subgraph vm["Lima VM, Docker Compose"]
+  subgraph vm["Lima VM, Docker Compose, platform network"]
     nginx["nginx<br/>HTTPS front door"]
     keycloak["Keycloak<br/>sign-in and tokens"]
-    postgres[("Postgres<br/>Keycloak data")]
+    postgres[("Postgres<br/>Keycloak and MLflow data")]
     mlflow["MLflow<br/>runs and models"]
     api["Model service<br/>FastAPI"]
-    grafana["Grafana<br/>dashboards"]
     training["Training job<br/>PyTorch on CPU"]
     prometheus["Prometheus<br/>metrics"]
+    grafana["Grafana<br/>dashboards"]
   end
+  data[("Fashion-MNIST")]
   user -->|HTTPS| nginx
   nginx --> keycloak
   nginx --> mlflow
   nginx --> api
-  nginx --> grafana
+  nginx -.-> grafana
   keycloak --> postgres
-  training -->|logs runs, registers the model| mlflow
-  api -->|loads the latest model| mlflow
-  api -->|gets token signing keys| keycloak
-  prometheus -->|scrapes metrics| api
-  grafana -->|reads| prometheus
+  mlflow --> postgres
+  training -->|downloads once| data
+  training -->|logs and registers| mlflow
+  api -->|loads the model| mlflow
+  api -->|signing keys| keycloak
+  prometheus -.->|scrapes| api
+  prometheus -.->|scrapes| nginx
+  grafana -.->|reads| prometheus
+  classDef planned stroke-dasharray: 5 5
+  class prometheus,grafana planned
 ```
 
-- nginx is the only way in. It serves HTTPS and passes each request to the right service.
-- Keycloak signs users in and issues tokens. It keeps its data in Postgres.
-- The training job trains a PyTorch model on CPU, logs the run to MLflow and registers the model.
-- The model service loads the latest registered model. It accepts a request only if the request carries a valid
-  Keycloak token.
-- Prometheus collects metrics from the model service. Grafana shows them on dashboards.
+- nginx is the only way in. It serves HTTPS on port 8443 and passes each request to the right service, by its name:
+  `auth.localhost` to Keycloak, `mlflow.localhost` to MLflow and `api.localhost` to the model service.
+- Keycloak issues tokens to programs. It keeps its data in Postgres.
+- MLflow keeps each training run in Postgres, in its own database, and the model files in a Docker volume.
+- The training job trains a PyTorch model on CPU, logs the run to MLflow and registers the model as a new version.
+- The model service loads the newest registered model when it starts. It answers a prediction only if the request
+  carries a valid Keycloak token.
+- Every service runs as its own Docker Compose project. They reach each other by name over one Docker network,
+  `platform`, and only nginx publishes a port.
+
+Prometheus will collect metrics from the model service and nginx, and Grafana will show them on dashboards. The model
+service already serves its metrics at `/metrics`, inside Docker only.
 
 ## Where it runs
 
@@ -61,7 +75,7 @@ flowchart TB
 flowchart LR
   subgraph mac["Your Mac"]
     ansible["Ansible playbook<br/>from the infra repo"]
-    browser["Browser<br/>trusts the mkcert certificate"]
+    browser["Browser and curl<br/>trust the mkcert certificate"]
     subgraph vm["Lima VM, Ubuntu 24.04"]
       compose["Docker Compose<br/>all services"]
       kind["kind cluster<br/>model service on Kubernetes"]
@@ -70,24 +84,50 @@ flowchart LR
   server["Cloud server<br/>later"]
   ansible -->|SSH| compose
   ansible -.->|"same playbook, later"| server
-  browser -->|HTTPS| compose
+  browser -->|"HTTPS, 127.0.0.1:8443"| compose
+  classDef planned stroke-dasharray: 5 5
+  class kind,server planned
 ```
 
-Today everything runs in one Lima VM on a Mac. An Ansible playbook in the `infra` repo sets up the VM. Later, the same
-playbook will set up a cloud server, so local and cloud run the same way.
+Today everything runs in one Lima VM on a Mac. An Ansible playbook in the `infra` repo sets up the VM and the shared
+services. You start training and the model service from their own repos, inside the VM. Later, the same playbook will
+set up a cloud server, so local and cloud run the same way.
 
-mkcert makes a certificate that the Mac's browser trusts, so local HTTPS works without warnings.
+mkcert makes a certificate that the Mac trusts, so local HTTPS works without warnings.
 
-The model service also runs in a kind cluster inside the VM. That shows the same service deployed to Kubernetes with
-plain manifests.
+The model service will also run in a kind cluster inside the VM. That shows the same service deployed to Kubernetes
+with plain manifests.
+
+## A prediction, step by step
+
+```mermaid
+sequenceDiagram
+  participant client as API client
+  participant keycloak as Keycloak
+  participant api as Model service
+  participant mlflow as MLflow
+  api->>mlflow: At start: newest version of fashion-mnist?
+  mlflow-->>api: Version number and model files
+  client->>keycloak: Client ID and secret
+  keycloak-->>client: Access token, valid for 5 minutes
+  client->>api: POST /predict with an image and the token
+  api->>keycloak: Public keys, fetched once and kept for 5 minutes
+  api->>api: Check the token's signature, expiry, issuer and audience
+  api-->>client: Class and model version
+```
+
+Every request from the client goes through nginx, which this diagram leaves out. The client gets its token with the
+client credentials grant: it sends the `model-api-client` ID and secret, and Keycloak returns a token for the audience
+`model-api`. The model service checks each token itself, against the realm's public keys. A request without a valid
+token gets 401, and the service never looks at its image.
 
 ## Design choices
 
 - **One Ansible playbook for every environment.** The local VM and a later cloud server are set up the same way, so
   what works locally works on the server.
 - **nginx as the only entry point.** One place handles HTTPS. No other service is reachable from outside the VM.
-- **Tokens for machines.** API clients use the Keycloak client-credentials flow. Each client gets its own ID and secret,
-  and the model service checks every token.
+- **Tokens for machines.** API clients use the Keycloak client credentials grant. Each client gets its own ID and
+  secret, and the model service checks every token.
 - **Secrets in Ansible Vault.** Passwords sit in git, encrypted. The vault password stays in the Mac's Keychain, and
   the same playbook reads the secrets locally and on a server.
 
