@@ -24,7 +24,7 @@ Everything lives in the Lima VM on your Mac. `limactl delete platform` deletes a
 | Training runs: settings, loss and accuracy per epoch, run name | MLflow's Postgres database | Until you delete the run in MLflow |
 | Model files | MLflow's `mlflow_artifacts` Docker volume | Until you delete the model version in MLflow |
 | Keycloak's realm, clients and admin user | Keycloak's Postgres database | Until you delete them in Keycloak |
-| Container logs | Docker's log files on the VM's disk | Until the container is recreated, with no size limit |
+| Container logs | Docker's log files on the VM's disk | Until the container is recreated, at most 100 MB per container |
 | The API's request counts and times | The model service's memory | Until the service restarts |
 | Images sent to `/predict` | Not kept | |
 | Access tokens | Not kept by the API | Each token expires after 5 minutes |
@@ -44,9 +44,9 @@ Each service writes its log to Docker, which keeps it in a file per container.
   is off unless a realm turns it on, and the `platform` realm doesn't.
 - **MLflow** and **Postgres** log their own start-up and errors, not who called them.
 
-Docker's default log driver, `json-file`, keeps every line until the container is recreated, and the platform doesn't
-set a size limit. On a laptop that runs for a few hours at a time, the logs stay small. A server would need a limit.
-[Next steps](next-steps.md) lists it.
+The infra playbook sets Docker's [`local` log driver](https://docs.docker.com/engine/logging/drivers/local/), which
+keeps at most 100 MB of logs per container and drops the oldest lines first. It sets no age limit, so a quiet
+container keeps old lines until it is recreated. [Next steps](next-steps.md) lists an age limit.
 
 ## Secrets
 
@@ -60,5 +60,5 @@ The API checks tokens but never stores them.
 ## On a server
 
 On a public server, the client addresses in nginx's log would be real people's IP addresses, which the GDPR counts as
-personal data. Before the platform goes online, it needs a size and age limit on every log, and a written reason for
-each thing it keeps. Prometheus, planned next, will delete metrics after a set time, so its disk can't fill up.
+personal data. Before the platform goes online, every log needs an age limit as well as its size limit, and each thing
+the platform keeps needs a written reason. Prometheus, planned next, will delete metrics after a set time, so its disk can't fill up.
