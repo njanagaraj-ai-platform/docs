@@ -1,7 +1,7 @@
 # Architecture
 
 This page shows the platform at three levels: who uses it, what runs inside it, and where it runs. Then it follows
-one prediction from start to finish. Dashed boxes are parts planned before the interviews in January: Prometheus,
+one prediction from start to finish. Dashed boxes are the parts that come next: Prometheus,
 Grafana and the kind cluster.
 
 ## Who uses it
@@ -56,7 +56,7 @@ flowchart TB
   class prometheus,grafana planned
 ```
 
-- nginx is the only way in. It serves HTTPS on port 8443 and passes each request to the right service, by its name:
+- nginx is the only way in. It serves HTTPS on port 8443 and picks the service by the request's host name. It sends
   `auth.localhost` to Keycloak, `mlflow.localhost` to MLflow and `api.localhost` to the model service.
 - Keycloak issues tokens to programs. It keeps its data in Postgres.
 - MLflow keeps each training run in Postgres, in its own database, and the model files in a Docker volume.
@@ -117,19 +117,18 @@ sequenceDiagram
 ```
 
 Every request from the client goes through nginx, which this diagram leaves out. The client gets its token with the
-client credentials grant: it sends the `model-api-client` ID and secret, and Keycloak returns a token for the audience
+client credentials grant. It sends the `model-api-client` ID and secret, and Keycloak returns a token for the audience
 `model-api`. The model service checks each token itself, against the realm's public keys. A request without a valid
 token gets 401, and the service never looks at its image.
 
 ## Design choices
 
-- **One Ansible playbook for every environment.** The local VM and a later cloud server are set up the same way, so
-  what works locally works on the server.
-- **nginx as the only entry point.** One place handles HTTPS. No other service is reachable from outside the VM.
-- **Tokens for machines.** API clients use the Keycloak client credentials grant. Each client gets its own ID and
-  secret, and the model service checks every token.
-- **Secrets in Ansible Vault.** Passwords sit in git, encrypted. The vault password stays in the Mac's Keychain, and
-  the same playbook reads the secrets locally and on a server.
+| Choice | Why |
+|---|---|
+| One Ansible playbook for every environment | The local VM and a later cloud server are set up the same way, so what works locally works on the server |
+| nginx as the only way in | One place handles HTTPS, and no other service is reachable from outside the VM |
+| Keycloak tokens for programs | Each API client gets its own ID and secret, and the model service checks every token |
+| Secrets in Ansible Vault | Passwords sit in git, encrypted. The vault password stays in the Mac's Keychain, and the same playbook reads the secrets locally and on a server |
 
 [How the infra repo is built](how-infra-is-built.md) goes through each file, why it is built that way, and the
 official docs it follows.

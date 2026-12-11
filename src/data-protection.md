@@ -8,8 +8,7 @@ user accounts besides its admin. This page lists what it keeps, where, and for h
 The model learns from [Fashion-MNIST](https://github.com/zalandoresearch/fashion-mnist): 70,000 small greyscale
 pictures of clothes, published by Zalando Research under the MIT licence. It holds no people and no personal data.
 
-The API takes one 28 by 28 image per request, answers with a class, and keeps nothing of the image. Its log records
-only the path, the status and the address that sent the request, which is always nginx.
+The API takes one 28 by 28 image per request, answers with a class, and keeps nothing of the image.
 
 Keycloak has two accounts: the `admin` user, and the service account of the `model-api-client` client. There are no
 other users to sign up or sign in.
@@ -35,14 +34,15 @@ MLflow records the user who started a run as `unknown`, because the training con
 
 Each service writes its log to Docker, which keeps it in a file per container.
 
-- **nginx** logs one line per request: the client's address, the time, the method and path, the status, the size of
+- nginx logs one line per request: the client's address, the time, the method and path, the status, the size of
   the answer and the client's user agent, such as `curl/8.7.1`. On the Mac the client's address is always the Docker
   network's gateway, `172.18.0.1`. nginx never logs the `Authorization` header, so tokens stay out of its log.
-- **The model service** logs one line per request, with nginx's address, the path and the status.
-- **Keycloak** logs each failed client sign-in, with the client ID and the address it came from. It saves no sign-in
-  events in its database: Keycloak's [event storage](https://www.keycloak.org/docs/latest/server_admin/#auditing-and-events)
+- The model service logs one line per request, with nginx's address, the path and the status. It never logs the
+  image.
+- Keycloak logs each failed client sign-in, with the client ID and the address it came from. It saves no sign-in
+  events in its database. Keycloak's [event storage](https://www.keycloak.org/docs/latest/server_admin/#auditing-and-events)
   is off unless a realm turns it on, and the `platform` realm doesn't.
-- **MLflow** and **Postgres** log their own start-up and errors, not who called them.
+- MLflow and Postgres log their own start-up and errors, not who called them.
 
 The infra playbook sets Docker's [`local` log driver](https://docs.docker.com/engine/logging/drivers/local/), which
 keeps at most 100 MB of logs per container and drops the oldest lines first. It sets no age limit, so a quiet
@@ -61,4 +61,5 @@ The API checks tokens but never stores them.
 
 On a public server, the client addresses in nginx's log would be real people's IP addresses, which the GDPR counts as
 personal data. Before the platform goes online, every log needs an age limit as well as its size limit, and each thing
-the platform keeps needs a written reason. Prometheus, planned next, will delete metrics after a set time, so its disk can't fill up.
+the platform keeps needs a written reason. Prometheus will delete metrics after a set time, so its disk can't fill
+up.

@@ -13,7 +13,7 @@ The last section lists the gaps we know about.
   can't see it. See [Filesystem mounts](https://lima-vm.io/docs/config/mount/).
 - `containerd` is off. The playbook installs Docker, as it would on a server.
 - A `provision` script adds the VM's own name to `/etc/hosts` at every boot, as Debian's installer does. sudo looks up
-  that name, and without the line the lookup went to DNS, which could hang for over 10 seconds and time out Ansible's
+  that name, and without the line the lookup goes to DNS, which can hang for over 10 seconds and time out Ansible's
   `become`. The script deletes any old line first, so it is safe to run again, as
   [Lima's default template](https://github.com/lima-vm/lima/blob/master/templates/default.yaml) asks of provisioning
   scripts.
@@ -59,9 +59,9 @@ Docs: [the configuration file](https://docs.ansible.com/projects/ansible/latest/
 
 ## nginx
 
-nginx is the only way in. It serves HTTPS on 127.0.0.1:8443. As services arrive, it passes each request to the right
-container on the `platform` Docker network. The role is in `roles/nginx/`: the Compose file, the config in
-`files/conf.d/` and the test page are in `files/`.
+nginx is the only way in. It serves HTTPS on 127.0.0.1:8443 and passes each request to the right container on the
+`platform` Docker network. The role is in `roles/nginx/`. Its `files/` folder holds the Compose file, the config in
+`conf.d/` and the test page.
 
 - The image is `nginxinc/nginx-unprivileged`, pinned by digest. It is NGINX's own image that runs nginx as a normal
   user, and the digest stops the image changing under the same tag. See
@@ -91,7 +91,7 @@ container on the `platform` Docker network. The role is in `roles/nginx/`: the C
   [Configuring HTTPS servers](https://nginx.org/en/docs/http/configuring_https_servers.html).
 - `api.conf` passes `api.localhost` to the model service at `model-service:8000`, which the
   [model-service repo](https://github.com/njanagaraj-ai-platform/model-service) starts. It answers 404 for `/metrics`,
-  because only Prometheus reads the metrics, inside Docker. nginx matches the decoded path, so `/%6Detrics` gets the
+  because only Prometheus will read the metrics, inside Docker. nginx matches the decoded path, so `/%6Detrics` gets the
   404 too. See [`location`](https://nginx.org/en/docs/http/ngx_http_core_module.html#location).
 - The test page's server is the `default_server`. A request for a name no server has lands there, not on Keycloak.
   Keycloak's reverse proxy guide warns against making Keycloak the default when services share one certificate.
@@ -154,7 +154,7 @@ Postgres. The role is in `roles/keycloak/`. It follows Keycloak's guides on
   a change only when the image changes.
 - It runs as the image's `keycloak` user, uid 1000 in group root. Its filesystem is read-only, with a `tmpfs` for
   `/tmp` and one for `/opt/keycloak/data`, where Keycloak writes transaction logs and temporary files. Without the
-  second one, each start waited 30 seconds longer. It has no Linux capabilities and `no-new-privileges`.
+  second one, each start takes 30 seconds longer. It has no Linux capabilities and `no-new-privileges`.
 - Memory is capped at 1 GiB. The JVM's heap grows to 70% of the container's memory, so the container guide says to
   always set a limit.
 - `KC_HOSTNAME` is the full URL, `https://auth.localhost:8443`. Keycloak builds every link and token issuer from it,
@@ -217,7 +217,7 @@ behind nginx, and other containers reach it at `http://mlflow:5000` on the `plat
   the UI's requests. Without it, MLflow blocks every POST from the UI.
 - MLflow runs one web worker instead of 4, and its background jobs are off with `MLFLOW_SERVER_ENABLE_JOB_EXECUTION`.
   One person uses it, and each worker holds a full copy of MLflow in memory. The background jobs run GenAI features
-  the platform doesn't use, and they took about 2 GiB. See
+  the platform doesn't use, and they use about 2 GiB. See
   [MLflow's environment variables](https://mlflow.org/docs/latest/api_reference/python_api/mlflow.environment_variables.html#mlflow.environment_variables.MLFLOW_SERVER_ENABLE_JOB_EXECUTION).
 - `MLFLOW_DISABLE_TELEMETRY` stops MLflow sending usage data to its developers, which MLflow 3 does by default. See
   [usage tracking](https://mlflow.org/docs/latest/community/usage-tracking/).
@@ -265,9 +265,8 @@ flowchart LR
 - A fresh clone can't decrypt the vault file. Make your own: delete it, run `ansible-vault create` on the same path,
   and set each `vault_` variable that `vars.yml` uses.
 
-The plan first kept secrets in a git-ignored `.env` file, with SOPS planned for the server. A `.env` file has to be
-copied to each machine by hand, and SOPS would be a second tool for the same job. A Vault file sits in git, encrypted,
-and the same playbook reads it everywhere. A cloud server will get its own group folder with its own Vault file and
+A Vault file sits in git, encrypted, and the same playbook reads it everywhere. A git-ignored `.env` file would have
+to be copied to each machine by hand, and SOPS would be a second tool for the same job. A cloud server will get its own group folder with its own Vault file and
 its own passwords, as in the
 [sample Ansible setup](https://docs.ansible.com/projects/ansible/latest/tips_tricks/sample_setup.html).
 
@@ -309,9 +308,9 @@ blocks a push that contains a known type of secret.
 
 ## Known gaps
 
-- On a VM that already had Ubuntu's `docker.io`, removing it left `docker.socket` marked as running with no socket
-  file, and Docker failed to start. `systemctl restart docker.socket` fixed it once. A fresh VM or server never has
-  `docker.io`, so the role doesn't handle it.
+- The Docker role doesn't handle a VM that already has Ubuntu's `docker.io`. Removing it can leave `docker.socket`
+  marked as running with no socket file, and Docker then fails to start. `systemctl restart docker.socket` fixes
+  it. A fresh VM or server never has `docker.io`.
 - When the nginx config check fails, the broken file stays on the VM until you fix it. nginx keeps serving the last good
   config, but it would fail to start if the VM rebooted first. Checking a staged copy before it replaces the live one
   would close this.

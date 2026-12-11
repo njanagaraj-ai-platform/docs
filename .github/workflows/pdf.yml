@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    # The check's name. The ruleset requires it, and pages.yml has a build job too.
+    # The ruleset requires this check name. pages.yml has a build job too, so the default name would clash.
     name: pdf
     runs-on: ubuntu-24.04
     timeout-minutes: 15

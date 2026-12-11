@@ -3,26 +3,26 @@
 The platform does its core job today: it trains a model, tracks it, and serves it to signed-in programs. This page
 lists what comes next, from the parts already planned to the ones parked for later.
 
-## Before the interviews
+## Planned next
 
-These two finish the platform's first version. Each has an issue:
+Each of these has an issue:
 
-- **Prometheus and Grafana**, in the infra repo
+- Prometheus and Grafana, in the infra repo
   ([infra#6](https://github.com/njanagaraj-ai-platform/infra/issues/6),
-  [infra#5](https://github.com/njanagaraj-ai-platform/infra/issues/5)). Prometheus collects metrics from the model
-  service and nginx, and deletes them after a set time. Grafana shows them on dashboards, and admins sign
+  [infra#5](https://github.com/njanagaraj-ai-platform/infra/issues/5)). Prometheus will collect metrics from the model
+  service and nginx, and delete them after a set time. Grafana will show them on dashboards, and admins will sign
   in to it through Keycloak.
-- **The model service on Kubernetes**, in a local kind cluster with plain manifests
+- The model service on Kubernetes, in a local kind cluster with plain manifests
   ([model-service#3](https://github.com/njanagaraj-ai-platform/model-service/issues/3)). The same image runs there.
 
 ## Gaps in what exists
 
-- **Log age limit.** Docker keeps at most 100 MB of logs per container, but has no age limit. A server needs one, as
+- Logs have no age limit. Docker keeps at most 100 MB of logs per container, but a server needs an age limit too, as
   [Data protection](data-protection.md) explains.
-- **New model versions.** The model service loads the newest version only when it starts, so a new version needs a
-  restart. It could check MLflow for a newer version now and then, or MLflow aliases could name the version to serve.
-- **MLflow has no sign-in.** It is safe locally, because nginx listens only on the Mac. On a server it needs Tailscale
-  or a sign-in in front of it.
+- A new model version needs a restart. The model service loads the newest version only when it starts. It could check
+  MLflow for a newer version now and then, or an MLflow alias could name the version to serve.
+- MLflow has no sign-in. That is safe locally, because nginx listens only on the Mac. On a server, MLflow needs
+  Tailscale or a sign-in in front of it.
 - [How the infra repo is built](how-infra-is-built.md#known-gaps) lists the smaller gaps in the infra repo.
 
 ## Parked
